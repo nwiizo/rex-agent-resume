@@ -1,0 +1,32 @@
+#!/bin/sh
+# Query each session on each requested Rex server. A dot selects the current server.
+set -u
+rex_bin=${REX_BIN:-rex}
+case "${1:-}" in
+    -h|--help) echo 'Usage: rex-agent-status [. | REX_HOST ...]'; exit 0 ;;
+esac
+[ "$#" -gt 0 ] || set -- .
+
+cli() {
+    if [ "$host" = . ]; then "$rex_bin" --autostart=false "$@"
+    else "$rex_bin" --autostart=false -S "$host" "$@"
+    fi
+}
+
+printf 'SERVER\tSESSION\tTAB\tBLOCK\tFOREGROUND\tRESTORE\tCONVERSATION\tREASON\n'
+failure=0
+for host do
+    sessions=$(cli ls --json) || { failure=1; continue; }
+    ids=$(printf '%s\n' "$sessions" | jq -r '.sessions[].session_id') || { failure=1; continue; }
+    while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        report=$(cli 'do' -s "$id" agent_resume_status --json) || { failure=1; continue; }
+        printf '%s\n' "$report" | jq -r --arg host "$host" '
+            .session as $session | .panes[] |
+            [$host, $session, .window, .block_id, .foreground, .status, .conversation, .reason] | @tsv
+        ' || failure=1
+    done <<EOF
+$ids
+EOF
+done
+exit "$failure"
